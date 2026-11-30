@@ -1,0 +1,147 @@
+<?xml version="1.0"?>
+<!--
+  实验4 示例机器人 —— 差速轮式机器人（完整版，使用 xacro 宏）
+
+  结构：
+    base_link（底盘）
+      ├── left_wheel   [continuous]  左轮
+      ├── right_wheel  [continuous]  右轮
+      └── laser_link   [fixed]       激光雷达
+
+  【坐标系/链接关系说明】
+    - 每个 link 自带一个坐标系（frame），joint 定义"子 link 坐标系相对父 link 坐标系"的变换。
+    - 底盘 base_link 是根链接，其坐标系即机器人本体坐标系（TF 树中的中间节点）。
+    - 车轮用 continuous 关节：可绕轴无限旋转，模拟电机驱动的轮子。
+    - 激光雷达用 fixed 关节：与底盘刚性固定，无相对运动。
+    - robot_state_publisher 会根据本 URDF 自动发布 base_link → 各子 link 的变换，
+      与 odom → base_link（由 TF 广播器发布）拼接成完整 TF 树。
+
+  运行：xacro demo_robot.urdf.xacro  →  输出完整 URDF
+-->
+<robot name="diff_bot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ============ 全局参数 ============ -->
+  <!--
+    用 xacro 属性（property）把关键尺寸抽取成参数，方便统一修改、避免魔法数字：
+      wheel_radius  轮子半径（米）——圆柱的半径
+      wheel_length  轮子厚度（米）——圆柱沿其轴线方向的高度
+      body_length   底盘长度（米）——长方体沿 x 轴尺寸
+      body_width    底盘宽度（米）——长方体沿 y 轴尺寸
+      body_height   底盘高度（米）——长方体沿 z 轴尺寸
+    注意：这些数值只影响可视化（visual），本实验所有 link 均未定义 <inertial>，
+          因此不会参与动力学计算（纯运动学/可视化建模，教学简化）。
+  -->
+  <xacro:property name="wheel_radius" value="0.05"/>
+  <xacro:property name="wheel_length" value="0.025"/>
+  <xacro:property name="body_length"  value="0.5"/>
+  <xacro:property name="body_width"   value="0.3"/>
+  <xacro:property name="body_height"  value="0.1"/>
+
+  <!-- ============ 轮子宏（xacro 复用） ============ -->
+  <!--
+    宏 wheel 的参数：
+      prefix    链接名前缀（"left" 或 "right"），用于生成 ${prefix}_wheel / ${prefix}_wheel_joint
+      y_offset  轮子中心相对底盘中心在 y 轴上的偏移（米）
+    宏会一次性生成一个 link 和一个 joint，左右轮只需调用两次，避免重复代码。
+  -->
+  <xacro:macro name="wheel" params="prefix y_offset">
+    <!-- 轮子 link：用圆柱体表示，圆柱默认轴线沿 z 轴 -->
+    <link name="${prefix}_wheel">
+      <visual>
+        <!-- origin 是链接坐标系相对 link 原点（即关节安装点）的偏移；此处不偏移 -->
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <!-- 圆柱体：length=厚度，radius=半径（由全局参数代入） -->
+          <cylinder length="${wheel_length}" radius="${wheel_radius}"/>
+        </geometry>
+        <!-- 材质：黑色橡胶 -->
+        <material name="black">
+          <color rgba="0.1 0.1 0.1 1.0"/>
+        </material>
+      </visual>
+    </link>
+
+    <!-- 轮子关节：type="continuous" 表示可绕轴无限旋转（差速轮，电机直驱） -->
+    <joint name="${prefix}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${prefix}_wheel"/>
+      <!--
+        origin：轮子坐标系相对 base_link 坐标系的位置与姿态。
+          xyz="0 ${y_offset} 0"   —— 位于底盘横向（y 轴）两侧；
+                                    y_offset 传 ${body_width/2} 时正好在底盘边缘。
+          rpy="-1.5707 0 0"       —— 绕 x 轴旋转 -π/2（-90°）：
+                                    默认圆柱轴线沿 z 轴，转 -90° 后轴线沿 y 轴，
+                                    使轮子"躺平"、轴线指向车身横向，才能正常滚动。
+      -->
+      <origin xyz="0 ${y_offset} 0" rpy="-1.5707 0 0"/>
+      <!--
+        axis：旋转轴在子 link 坐标系（轮子坐标系）中的方向向量。
+        xyz="0 0 1" 表示绕轮子坐标系的 z 轴转动；
+        结合上面的 rpy，轮子坐标系的 z 轴经过旋转后指向车身横向（y 方向），
+        于是轮子绕其轴线旋转——正是真实的滚动方向。
+      -->
+      <axis xyz="0 0 1"/>
+    </joint>
+  </xacro:macro>
+
+  <!-- ============ 底盘 ============ -->
+  <!--
+    根链接 base_link：用长方体表示车身。
+    其坐标系（原点在几何中心）作为机器人本体坐标系，是整棵 TF 树的中间节点，
+    所有其他部件都直接或间接挂在它下面。
+    长方体尺寸由全局参数给出：长 body_length(x) × 宽 body_width(y) × 高 body_height(z)。
+  -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="${body_length} ${body_width} ${body_height}"/>
+      </geometry>
+      <!-- 材质：蓝色车身 -->
+      <material name="red">
+        <color rgba="0.8 0.2 0.2 1.0"/>
+      </material>
+    </visual>
+  </link>
+
+  <!-- ============ 两轮（复用宏） ============ -->
+  <!--
+    调用宏两次生成左右轮：
+      左轮：prefix="left"，y_offset=+body_width/2（正 y 方向，车身左侧）
+      右轮：prefix="right"，y_offset=-body_width/2（负 y 方向，车身右侧）
+    左右轮对称安装，偏移量正好等于底盘半宽，轮子贴合车身两侧。
+  -->
+  <xacro:wheel prefix="left"  y_offset="${body_width/2}"/>
+  <xacro:wheel prefix="right" y_offset="-${body_width/2}"/>
+
+  <!-- ============ 激光雷达 ============ -->
+  <!--
+    激光雷达 link：用圆柱体表示（半径 0.03m、高度 0.04m），灰色材质。
+    它在 URDF 中作为 TF 树叶子节点，供 /scan 话题对应的传感器坐标系使用。
+  -->
+  <link name="laser_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder length="0.04" radius="0.03"/>
+      </geometry>
+      <material name="gray">
+        <color rgba="0.5 0.5 0.5 1.0"/>
+      </material>
+    </visual>
+  </link>
+
+  <!--
+    激光雷达关节：type="fixed" 表示刚性固定，无任何相对运动。
+    因为激光雷达直接安装在底盘上方，不需要转动，用 fixed 即可。
+    origin xyz="0 0 0.12"  —— 安装在底盘正上方 0.12m 处（z 轴正方向抬高），
+                               即雷达坐标系原点在 base_link 坐标系上方 0.12m；
+    rpy="0 0 0"            —— 姿态与底盘一致，不倾斜。
+  -->
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_link"/>
+    <origin xyz="0 0 0.12" rpy="0 0 0"/>
+  </joint>
+
+</robot>
